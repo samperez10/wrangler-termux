@@ -1,34 +1,19 @@
-# Wrangler for Termux (Cloudflare Workers + `workerd` on Android)
+# Wrangler for Termux
 
-Run [Cloudflare Wrangler](https://developers.cloudflare.com/workers/wrangler/) natively on
-**Termux / Android** with **full local `wrangler dev` and local D1 database support** —
-no `proot`, no root, and no `npm` required on your phone.
+Pre-packaged [Cloudflare Wrangler](https://developers.cloudflare.com/workers/wrangler/)
+releases for Termux on Android (`aarch64` and `x86_64`), including ARM64 `workerd` for
+local `wrangler dev` and D1.
 
-Pre-packaged, SHA-256-verified releases for `aarch64` (ARM64) and `x86_64`, automatically
-smoke-tested on ARM64 Termux and synced with upstream Cloudflare Wrangler every 6 hours.
-
-## What works
+## Supported features
 
 | Feature | ARM64 (`aarch64`) | x86_64 |
 | --- | :---: | :---: |
-| **`wrangler dev`** (local Workers runtime via `workerd` & Miniflare) | Yes | — |
-| **Cloudflare D1** (local SQLite D1 in `wrangler dev` + remote `wrangler d1`) | Yes | Remote |
-| **KV, R2, Durable Objects, Queues & Assets** (local + remote) | Yes | Remote |
-| **`wrangler dev` Tunnels** (`[t]` quick tunnel via Termux `cloudflared`) | Yes | — |
-| **`wrangler login` / `logout`** (automatic device-code OAuth) | Yes | Yes |
-| **`wrangler deploy`, `whoami`, `secret`, `tail`, `pages`** | Yes | Yes |
-
-## How it works
-
-- **ARM64 `workerd` without TCMalloc:** Compiled with `use_tcmalloc=False` for Android's
-  39-bit virtual address space and launched via Termux's `glibc` loader (no `proot`),
-  enabling local `wrangler dev`, Miniflare, and local D1.
-- **Self-contained releases:** SHA-256-verified `.tar.gz` bundles with Android `esbuild`
-  and Termux-safe launchers (no `npm` required on the device).
-- **Device-code OAuth:** `wrangler login` defaults to device-code flow on Android so login
-  works without a desktop browser or localhost callback.
-- **Built-in tunnel support:** Automatically uses Termux's `cloudflared` when pressing
-  `[t]` inside `wrangler dev`.
+| `wrangler dev` (local Workers runtime via `workerd` & Miniflare) | Yes | — |
+| Cloudflare D1 (local SQLite D1 in `wrangler dev` + remote `wrangler d1`) | Yes | Remote |
+| KV, R2, Durable Objects, Queues & Assets | Local + Remote | Remote |
+| `wrangler dev` tunnels (`[t]` via Termux `cloudflared`) | Yes | — |
+| `wrangler login` / `logout` (device-code OAuth) | Yes | Yes |
+| `wrangler deploy`, `whoami`, `secret`, `tail`, `pages` | Yes | Yes |
 
 ## Install
 
@@ -38,9 +23,8 @@ curl -fsSL https://github.com/samperez10/wrangler-termux/releases/latest/downloa
 wrangler --version
 ```
 
-The installer verifies the archive SHA-256 checksum, installs `nodejs`, `glibc`, and
-`cloudflared` if missing, pre-tests both `wrangler` and `workerd`, and installs cleanly
-into `$PREFIX/libexec/wrangler-termux`.
+The installer verifies the SHA-256 checksum, installs `nodejs`, `glibc`, and `cloudflared`
+when needed, tests `wrangler` and `workerd`, and installs into `$PREFIX/libexec/wrangler-termux`.
 
 ## Usage
 
@@ -55,15 +39,20 @@ wrangler deploy                      # publish to Cloudflare
 See the [official Wrangler documentation](https://developers.cloudflare.com/workers/wrangler/)
 for commands and flags.
 
+## How it works
+
+- **ARM64 `workerd`:** Built with `use_tcmalloc=False` for Android's 39-bit virtual
+  address space and executed via Termux's `glibc` loader.
+- **Bundled archives:** SHA-256-verified `.tar.gz` packages containing Wrangler, Android
+  `esbuild`, and Termux-compatible launchers.
+- **OAuth login:** `wrangler login` defaults to device-code OAuth on Termux.
+- **Tunnels:** Automatically wires Termux's `cloudflared` via `CLOUDFLARED_PATH`.
+
 ## Updates
 
-GitHub Actions checks npm every 6 hours, rebuilds `workerd` automatically whenever
-Cloudflare bumps its version, runs an ARM64 Termux smoke test (including live `wrangler dev`),
-and publishes only verified releases.
-
-On interactive runs, `wrangler` checks for updates once per day and asks before updating
-(set `WRANGLER_TERMUX_NO_UPDATE_CHECK=1` to disable). You can also re-run the install
-command anytime.
+GitHub Actions checks npm every 6 hours, builds new `workerd` versions when needed, runs
+an ARM64 Termux smoke test, and publishes verified releases. Interactive `wrangler` runs
+check for updates once per day (`WRANGLER_TERMUX_NO_UPDATE_CHECK=1` to disable).
 
 ## License
 
