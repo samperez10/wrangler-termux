@@ -1,15 +1,15 @@
 #!/data/data/com.termux/files/usr/bin/sh
-# Wrangler for Termux/Android.
+# Wrangler for Termux/Android installer.
 #
-# Installs the official Wrangler npm package, installs a version-independent
-# runtime workerd shim (there is no Android workerd binary), and creates a
-# Termux-safe `wrangler` launcher with native device-code OAuth login and
-# optional daily update checks.
+# Downloads a CI-verified, SHA-256-checksummed Wrangler bundle for Termux
+# (no npm required on the device), tests it before activation, and atomically
+# installs it into $PREFIX/libexec/wrangler-termux and $PREFIX/bin/wrangler.
 set -eu
 
 REPOSITORY="${WRANGLER_TERMUX_REPO:-samperez10/wrangler-termux}"
 PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
-VERSION="${WRANGLER_TERMUX_VERSION:-}"
+VERSION="${WRANGLER_TERMUX_VERSION:-latest}"
+LOCAL_ARCHIVE="${WRANGLER_TERMUX_ARCHIVE:-}"
 FORCE="${WRANGLER_TERMUX_FORCE:-0}"
 DRY_RUN=0
 
@@ -20,16 +20,17 @@ usage() {
     cat <<'EOF'
 Usage: install.sh [--dry-run] [--force] [-h|--help]
 
-Installs or updates Wrangler for Termux/Android.
+Installs or updates the latest pre-packaged Wrangler release for Termux/Android.
 
 Options:
-  --dry-run                  Resolve the target version and exit without changes
-  --force                    Reinstall Wrangler even if already on the target version
+  --dry-run                  Preview the target release archive and exit without changes
+  --force                    Reinstall even if already on the target version
   -h, --help                 Show this help
 
 Environment:
   WRANGLER_TERMUX_REPO       GitHub repository (default: samperez10/wrangler-termux)
-  WRANGLER_TERMUX_VERSION    Specific Wrangler version (default: latest verified release)
+  WRANGLER_TERMUX_VERSION    Specific Wrangler version or "latest"
+  WRANGLER_TERMUX_ARCHIVE    Install from a local wrangler-termux-<arch>.tar.gz
   WRANGLER_TERMUX_FORCE=1    Same as --force
 EOF
 }
@@ -48,38 +49,62 @@ case "$PREFIX" in
     /data/data/com.termux/files/usr) ;;
     *) fail "run this installer inside Termux (PREFIX=$PREFIX)" ;;
 esac
-[ "$(uname -m)" = "aarch64" ] || [ "$(uname -m)" = "x86_64" ] || \
-    fail "only Termux aarch64/x86_64 is supported"
-command -v pkg >/dev/null 2>&1 || fail "Termux package manager not found"
 
-resolve_version() {
-    if [ -n "$VERSION" ]; then
+ARCH="$(uname -m)"
+case "$ARCH" in
+    aarch64|x86_64) ;;
+    *) fail "only Termux aarch64/x86_64 is supported (found $ARCH)" ;;
+esac
+
+ARCHIVE="wrangler-termux-${ARCH}.tar.gz"
+CHECKSUM="${ARCHIVE}.sha256"
+
+if [ -n "$LOCAL_ARCHIVE" ]; then
+    [ -f "$LOCAL_ARCHIVE" ] || fail "local archive not found: $LOCAL_ARCHIVE"
+    BASE_URL=""
+    TARGET_VERSION=""
+else
+    if [ "$VERSION" = "latest" ]; then
+        TAG="latest"
+        BASE_URL="https://github.com/$REPOSITORY/releases/latest/download"
+        TARGET_VERSION=""
+        if command -v curl >/dev/null 2>&1; then
+            release_json="$(curl -fsSL --connect-timeout 5 --max-time 10 \
+                "$BASE_URL/release.json" 2>/dev/null || true)"
+            TARGET_VERSION="$(printf '%s' "$release_json" |
+                sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' |
+                head -n 1)"
+        fi
+    else
         VERSION="${VERSION#v}"
+        printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$' || \
+            fail "invalid Wrangler version: $VERSION"
+        TAG="v$VERSION"
+        TARGET_VERSION="$VERSION"
+        BASE_URL="https://github.com/$REPOSITORY/releases/download/$TAG"
     fi
-    if [ -z "$VERSION" ] && command -v curl >/dev/null 2>&1; then
-        release_json="$(curl -fsSL --connect-timeout 5 --max-time 10 \
-            "https://github.com/$REPOSITORY/releases/latest/download/release.json" \
-            2>/dev/null || true)"
-        VERSION="$(printf '%s' "$release_json" |
-            sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' |
-            head -n 1)"
-    fi
-    if [ -z "$VERSION" ] && command -v npm >/dev/null 2>&1; then
-        VERSION="$(npm view wrangler version 2>/dev/null || true)"
-    fi
-    printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$' || \
-        fail "could not resolve a valid Wrangler version"
-}
+fi
 
 if [ "$DRY_RUN" = "1" ]; then
-    resolve_version
-    say "Would install Wrangler $VERSION for Termux from $REPOSITORY"
+    if [ -n "$LOCAL_ARCHIVE" ]; then
+        say "Would install local archive $LOCAL_ARCHIVE for Termux ($ARCH)"
+    elif [ -n "$TARGET_VERSION" ]; then
+        say "Would install Wrangler $TARGET_VERSION ($ARCHIVE) from $BASE_URL/$ARCHIVE"
+    else
+        say "Would install $ARCHIVE from $BASE_URL/$ARCHIVE"
+    fi
     exit 0
 fi
 
-if ! command -v curl >/dev/null 2>&1; then
+command -v pkg >/dev/null 2>&1 || fail "Termux package manager not found"
+
+if [ -z "$LOCAL_ARCHIVE" ] && ! command -v curl >/dev/null 2>&1; then
     say "Installing curl..."
     pkg install -y curl || fail "could not install curl"
+fi
+if ! command -v sha256sum >/dev/null 2>&1 || ! command -v tar >/dev/null 2>&1; then
+    say "Installing archive and checksum tools..."
+    pkg install -y coreutils tar || fail "could not install coreutils and tar"
 fi
 
 node_meets_minimum() {
@@ -97,357 +122,111 @@ command -v node >/dev/null 2>&1 || fail "node is not available after installatio
 node_meets_minimum || fail "Node.js 22.12+ is required (found $(node --version))"
 NODE_BIN="$(command -v node)"
 
-# Recent Termux nodejs packages list npm as an optional dependency instead of
-# bundling it, so install it separately when the command is missing. If the
-# Termux package cannot be installed (for example a corrupted mirror package),
-# fall back to the official npm tarball from the npm registry.
-install_npm_from_registry() {
-    if ! command -v tar >/dev/null 2>&1; then
-        pkg install -y tar || return 1
-    fi
-    tmp="$(mktemp -d "${TMPDIR:-$PREFIX/tmp}/wrangler-npm.XXXXXX")"
-    url="$(curl -fsSL --retry 3 https://registry.npmjs.org/npm/latest |
-        "$NODE_BIN" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{process.stdout.write(JSON.parse(s).dist.tarball)})')"
-    [ -n "$url" ] || { rm -rf "$tmp"; return 1; }
-    curl -fsSL --retry 3 "$url" -o "$tmp/npm.tgz" || { rm -rf "$tmp"; return 1; }
-    mkdir -p "$PREFIX/lib/node_modules/npm"
-    rm -rf "${PREFIX:?}/lib/node_modules/npm"/*
-    tar -xzf "$tmp/npm.tgz" -C "$PREFIX/lib/node_modules/npm" --strip-components=1 || { rm -rf "$tmp"; return 1; }
-    rm -rf "$tmp"
-
-    cat > "$PREFIX/bin/.npm.new" <<EOF
-#!/data/data/com.termux/files/usr/bin/sh
-exec "$NODE_BIN" "$PREFIX/lib/node_modules/npm/bin/npm-cli.js" "\$@"
-EOF
-    cat > "$PREFIX/bin/.npx.new" <<EOF
-#!/data/data/com.termux/files/usr/bin/sh
-exec "$NODE_BIN" "$PREFIX/lib/node_modules/npm/bin/npx-cli.js" "\$@"
-EOF
-    chmod 755 "$PREFIX/bin/.npm.new" "$PREFIX/bin/.npx.new"
-    mv -f "$PREFIX/bin/.npm.new" "$PREFIX/bin/npm"
-    mv -f "$PREFIX/bin/.npx.new" "$PREFIX/bin/npx"
-}
-
-if ! command -v npm >/dev/null 2>&1; then
-    say "Installing npm..."
-    if ! pkg install -y npm; then
-        say "Termux npm package failed; installing npm from the npm registry..."
-        install_npm_from_registry || fail "could not install npm"
-    fi
-fi
-command -v npm >/dev/null 2>&1 || fail "npm is not available after installation"
-
-resolve_version
-
-ROOT="$(npm root -g)"
-WRANGLER_PKG="$ROOT/wrangler/package.json"
-WRANGLER_JS="$ROOT/wrangler/bin/wrangler.js"
-INSTALLED_VERSION=""
-if [ -f "$WRANGLER_PKG" ]; then
-    INSTALLED_VERSION="$(WRANGLER_PKG="$WRANGLER_PKG" "$NODE_BIN" -e '
-        try {
-            const pkg = require(process.env.WRANGLER_PKG);
-            if (pkg && typeof pkg.version === "string") process.stdout.write(pkg.version);
-        } catch {}
-    ' 2>/dev/null || true)"
+# Resolve TARGET_VERSION if curl was just installed above.
+if [ -z "$LOCAL_ARCHIVE" ] && [ "$VERSION" = "latest" ] && [ -z "$TARGET_VERSION" ]; then
+    release_json="$(curl -fsSL --connect-timeout 5 --max-time 10 \
+        "$BASE_URL/release.json" 2>/dev/null || true)"
+    TARGET_VERSION="$(printf '%s' "$release_json" |
+        sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' |
+        head -n 1)"
 fi
 
-if [ "$FORCE" != "1" ] && [ "$INSTALLED_VERSION" = "$VERSION" ] && [ -f "$WRANGLER_JS" ]; then
-    say "Wrangler $VERSION is already installed; refreshing Termux shim and launchers..."
-else
-    if [ -n "$INSTALLED_VERSION" ] && [ "$INSTALLED_VERSION" != "$VERSION" ]; then
-        say "Updating Wrangler for Termux ($INSTALLED_VERSION -> $VERSION)..."
-    else
-        say "Installing Wrangler $VERSION for Termux..."
-    fi
-    npm install -g "wrangler@$VERSION" --ignore-scripts --no-audit --no-fund || \
-        fail "npm install failed"
-fi
-
-[ -f "$WRANGLER_JS" ] || fail "wrangler entry point is missing: $WRANGLER_JS"
-
-# Install a version-independent Node.js runtime preload shim so future workerd
-# refactors or ESM changes cannot break Wrangler on Android/Termux.
 LIBEXEC="$PREFIX/libexec/wrangler-termux"
-mkdir -p "$LIBEXEC"
-PRELOAD="$LIBEXEC/preload.cjs"
-cat > "$LIBEXEC/.preload.cjs.new" <<'PRELOAD_JS'
-"use strict";
-
-if (process.platform === "android") {
-  const fs = require("node:fs");
-  const path = require("node:path");
-  const Module = require("node:module");
-  const { fileURLToPath } = require("node:url");
-
-  function deriveCompatDate(version) {
-    const match = /^1\.(\d{4})(\d{2})(\d{2})\./.exec(String(version || ""));
-    return match ? `${match[1]}-${match[2]}-${match[3]}` : "2026-01-01";
-  }
-
-  function readWorkerdMeta(hintPath) {
-    const candidates = [];
-    if (hintPath) {
-      let dir = path.dirname(hintPath);
-      for (let i = 0; i < 4; i += 1) {
-        candidates.push(path.join(dir, "package.json"));
-        dir = path.dirname(dir);
-      }
-    }
-    for (const candidate of candidates) {
-      try {
-        const pkg = JSON.parse(fs.readFileSync(candidate, "utf8"));
-        if (pkg && pkg.name === "workerd" && typeof pkg.version === "string") {
-          return {
-            version: pkg.version,
-            compatibilityDate: deriveCompatDate(pkg.version),
-          };
-        }
-      } catch {}
-    }
-    return { version: "1.20260101.0", compatibilityDate: "2026-01-01" };
-  }
-
-  function isWorkerdRequest(request) {
-    return (
-      request === "workerd" ||
-      /(?:^|[\\/])workerd(?:[\\/]lib[\\/]main\.m?js)?$/.test(String(request))
-    );
-  }
-
-  function isAndroidWorkerdError(err) {
-    const msg = String(err && err.message ? err.message : err);
-    return /Unsupported platform:\s*android\b/i.test(msg) || /@cloudflare\/workerd-/i.test(msg);
-  }
-
-  // 1. CommonJS hook (all Node 22.12+ versions).
-  const origLoad = Module._load;
-  Module._load = function wranglerTermuxLoad(request, parent, isMain) {
-    try {
-      return origLoad.apply(this, arguments);
-    } catch (err) {
-      if (isWorkerdRequest(request) && isAndroidWorkerdError(err)) {
-        let resolved = null;
-        try {
-          resolved = Module._resolveFilename(request, parent, isMain);
-        } catch {}
-        const meta = readWorkerdMeta(resolved);
-        return {
-          __esModule: true,
-          default: "/dev/null",
-          version: meta.version,
-          compatibilityDate: meta.compatibilityDate,
-        };
-      }
-      throw err;
-    }
-  };
-
-  // 2. Synchronous module hook (Node 22.15+/24+): covers ESM `import("workerd")`
-  // and any future pure-ESM workerd release without touching node_modules.
-  if (typeof Module.registerHooks === "function") {
-    Module.registerHooks({
-      load(url, context, nextLoad) {
-        if (url.startsWith("file://") && /\/workerd\/lib\/main\.m?js$/.test(url)) {
-          try {
-            const filePath = fileURLToPath(url);
-            const meta = readWorkerdMeta(filePath);
-            if (url.endsWith(".mjs") || context.format === "module") {
-              return {
-                format: "module",
-                shortCircuit: true,
-                source:
-                  `export const version = ${JSON.stringify(meta.version)};\n` +
-                  `export const compatibilityDate = ${JSON.stringify(meta.compatibilityDate)};\n` +
-                  `export default "/dev/null";\n`,
-              };
-            }
-            return {
-              format: "commonjs",
-              shortCircuit: true,
-              source:
-                `Object.defineProperty(exports, "__esModule", { value: true });\n` +
-                `exports.version = ${JSON.stringify(meta.version)};\n` +
-                `exports.compatibilityDate = ${JSON.stringify(meta.compatibilityDate)};\n` +
-                `exports.default = "/dev/null";\n`,
-            };
-          } catch {}
-        }
-        return nextLoad(url, context);
-      },
-    });
-  }
-}
-PRELOAD_JS
-chmod 644 "$LIBEXEC/.preload.cjs.new"
-mv -f "$LIBEXEC/.preload.cjs.new" "$PRELOAD"
-
-# Belt-and-suspenders: also patch every global workerd/lib/main.js copy for
-# direct node invocations, without failing if a future workerd layout changes
-# (the runtime preload shim above handles any layout).
-WORKERD_FILES="$(find "$ROOT" -path '*/workerd/lib/main.js' -type f 2>/dev/null || true)"
-if [ -n "$WORKERD_FILES" ]; then
-    WORKERD_FILES="$WORKERD_FILES" "$NODE_BIN" <<'NODE'
-const fs = require("node:fs");
-const files = (process.env.WORKERD_FILES || "").split(/\r?\n/).filter(Boolean);
-const pattern = /\b(?:var|let|const)\s*\{\s*binPath\s*\}\s*=\s*generateBinPath\(\s*\)\s*;/;
-const replacement =
-  '/* termux-patch: no workerd binary for Android; only `wrangler dev` uses it */ var binPath; try { binPath = generateBinPath().binPath; } catch { binPath = "/dev/null"; }';
-let patched = 0;
-let already = 0;
-let skipped = 0;
-for (const file of files) {
-  const source = fs.readFileSync(file, "utf8");
-  if (source.includes("termux-patch")) {
-    already += 1;
-    continue;
-  }
-  if (!pattern.test(source)) {
-    skipped += 1;
-    continue;
-  }
-  fs.writeFileSync(file, source.replace(pattern, replacement));
-  patched += 1;
-}
-if (patched > 0) console.log(`patched ${patched} workerd bootstrap file(s)`);
-else if (already > 0) console.log(`workerd bootstrap already patched (${already})`);
-if (skipped > 0) {
-  console.log("note: workerd bootstrap layout changed; relying on runtime preload shim");
-}
-NODE
-fi
-
-printf '%s\n' "$VERSION" > "$LIBEXEC/.VERSION.new"
-chmod 644 "$LIBEXEC/.VERSION.new"
-mv -f "$LIBEXEC/.VERSION.new" "$LIBEXEC/VERSION"
-
 BIN="$PREFIX/bin"
-mkdir -p "$BIN"
-
-# npm creates symlinks to `#!/usr/bin/env node`; Termux has no /usr/bin/env.
-# Replace `wrangler` with a Termux-safe launcher that loads the runtime workerd
-# shim, defaults `wrangler login` to device-code OAuth, isolates ambient
-# CLOUDFLARE_API_TOKEN, and optionally checks for verified updates once a day.
-LAUNCHER="$BIN/wrangler"
-cat > "$BIN/.wrangler.new" <<EOF
-#!/data/data/com.termux/files/usr/bin/sh
-set -eu
-
-PREFIX="\${PREFIX:-/data/data/com.termux/files/usr}"
-PRELOAD="$PRELOAD"
-VERSION_FILE="$LIBEXEC/VERSION"
-
-# Check once per day on interactive TTY runs (never on --json/version/help/login
-# or piped output). A failed or offline check never blocks Wrangler startup.
-if [ "\${WRANGLER_TERMUX_NO_UPDATE_CHECK:-0}" != "1" ] && [ -t 0 ] && [ -t 1 ] && command -v curl >/dev/null 2>&1; then
-    skip_update_check=0
-    case "\${1:-}" in
-        ""|-h|--help|-v|--version|login|logout) skip_update_check=1 ;;
-    esac
-    if [ "\$skip_update_check" = "0" ]; then
-        for arg in "\$@"; do
-            case "\$arg" in
-                --json|-h|--help|-v|--version) skip_update_check=1; break ;;
-            esac
-        done
-    fi
-    if [ "\$skip_update_check" = "0" ]; then
-        CACHE_DIR="\${XDG_CACHE_HOME:-\$HOME/.cache}/wrangler-termux"
-        STAMP="\$CACHE_DIR/update-check"
-        now="\$(date +%s 2>/dev/null || echo 0)"
-        checked=0
-        [ ! -f "\$STAMP" ] || checked="\$(stat -c %Y "\$STAMP" 2>/dev/null || echo 0)"
-        if [ "\$now" -eq 0 ] || [ \$((now - checked)) -ge 86400 ]; then
-            mkdir -p "\$CACHE_DIR"
-            : > "\$STAMP"
-            repository="\${WRANGLER_TERMUX_REPO:-$REPOSITORY}"
-            latest="\$(curl -fsSL --connect-timeout 3 --max-time 5 \
-                "https://github.com/\$repository/releases/latest/download/release.json" 2>/dev/null |
-                sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)"
-            installed="\$(sed -n '1p' "\$VERSION_FILE" 2>/dev/null || true)"
-            skipped="\$(sed -n '1p' "\$CACHE_DIR/skipped-version" 2>/dev/null || true)"
-            if [ -n "\$latest" ] && [ -n "\$installed" ] && \
-                [ "\$latest" != "\$installed" ] && [ "\$latest" != "\$skipped" ]; then
-                printf 'Wrangler Termux update available: %s -> %s\n' "\$installed" "\$latest" >&2
-                installer_url="https://github.com/\$repository/releases/latest/download/install.sh"
-                if [ -r /dev/tty ] && [ -w /dev/tty ]; then
-                    printf 'Update now? [y]es / [N]ot now / [s]kip this version: ' > /dev/tty
-                    IFS= read -r update_answer < /dev/tty || update_answer=n
-                    case "\$update_answer" in
-                        y|Y|yes|YES|Yes)
-                            updater="\$(mktemp "\${TMPDIR:-\$PREFIX/tmp}/wrangler-update.XXXXXX")"
-                            if curl -fsSL --retry 3 -o "\$updater" "\$installer_url" && sh "\$updater"; then
-                                rm -f "\$updater"
-                                WRANGLER_TERMUX_NO_UPDATE_CHECK=1 exec "\$0" "\$@"
-                            fi
-                            rm -f "\$updater"
-                            printf 'Wrangler update failed; continuing with %s.\n' "\$installed" >&2
-                            ;;
-                        s|S|skip|SKIP|Skip)
-                            printf '%s\n' "\$latest" > "\$CACHE_DIR/skipped-version"
-                            printf 'Skipped Wrangler %s.\n' "\$latest" >&2
-                            ;;
-                        *) ;;
-                    esac
-                else
-                    printf 'Update with: curl -fsSL %s | sh\n' "\$installer_url" >&2
-                fi
-            fi
-        fi
-    fi
+INSTALLED_VERSION=""
+if [ -f "$LIBEXEC/VERSION" ] && [ -f "$LIBEXEC/node_modules/wrangler/bin/wrangler.js" ] && [ -x "$BIN/wrangler" ]; then
+    INSTALLED_VERSION="$(sed -n '1p' "$LIBEXEC/VERSION" 2>/dev/null || true)"
 fi
 
-# A CLOUDFLARE_API_TOKEN exported for other tools (for example Claude Code)
-# would silently override the OAuth login. Ignore it unless the user opts in.
-if [ "\${1:-}" = "login" ]; then
-    unset CLOUDFLARE_API_TOKEN
-    use_default_device=1
-    for arg in "\$@"; do
-        case "\$arg" in
-            -h|--help|-v|--version|--scopes-list|--device|--no-device|--browser|--browser=*|--no-browser|--callback-host|--callback-host=*|--callback-port|--callback-port=*)
-                use_default_device=0
-                break
-                ;;
-        esac
-    done
-    if [ "\$use_default_device" = "1" ]; then
-        shift
-        exec "$NODE_BIN" --require "\$PRELOAD" "$WRANGLER_JS" login --device --browser false "\$@"
+if [ "$FORCE" != "1" ] && [ -z "$LOCAL_ARCHIVE" ] && [ -n "$TARGET_VERSION" ] && [ "$INSTALLED_VERSION" = "$TARGET_VERSION" ]; then
+    say "Wrangler $TARGET_VERSION is already installed (use --force to reinstall)."
+    exit 0
+fi
+
+WORK_DIR="$(mktemp -d "${TMPDIR:-$PREFIX/tmp}/wrangler-install.XXXXXX")"
+trap 'rm -rf "$WORK_DIR"' EXIT HUP INT TERM
+
+if [ -n "$LOCAL_ARCHIVE" ]; then
+    say "Using local archive $LOCAL_ARCHIVE..."
+    cp "$LOCAL_ARCHIVE" "$WORK_DIR/$ARCHIVE"
+    if [ -f "${LOCAL_ARCHIVE}.sha256" ]; then
+        cp "${LOCAL_ARCHIVE}.sha256" "$WORK_DIR/$CHECKSUM"
+        (
+            cd "$WORK_DIR"
+            sha256sum --check "$CHECKSUM" >/dev/null
+        ) || fail "local archive checksum verification failed"
     fi
-elif [ "\${1:-}" = "logout" ]; then
-    unset CLOUDFLARE_API_TOKEN
-elif [ -n "\${WRANGLER_CLOUDFLARE_API_TOKEN:-}" ]; then
-    CLOUDFLARE_API_TOKEN="\$WRANGLER_CLOUDFLARE_API_TOKEN"
-    export CLOUDFLARE_API_TOKEN
-elif [ "\${WRANGLER_TERMUX_USE_API_TOKEN:-0}" != "1" ]; then
-    unset CLOUDFLARE_API_TOKEN
+else
+    if [ -n "$INSTALLED_VERSION" ] && [ -n "$TARGET_VERSION" ] && [ "$INSTALLED_VERSION" != "$TARGET_VERSION" ]; then
+        say "Updating Wrangler for Termux ($INSTALLED_VERSION -> $TARGET_VERSION)..."
+    elif [ -n "$TARGET_VERSION" ]; then
+        say "Downloading Wrangler $TARGET_VERSION for Termux ($ARCH)..."
+    else
+        say "Downloading Wrangler for Termux ($ARCH)..."
+    fi
+    curl -fL --retry 3 -o "$WORK_DIR/$ARCHIVE" "$BASE_URL/$ARCHIVE" \
+        || fail "release archive download failed ($BASE_URL/$ARCHIVE)"
+    curl -fsSL --retry 3 -o "$WORK_DIR/$CHECKSUM" "$BASE_URL/$CHECKSUM" \
+        || fail "release checksum download failed ($BASE_URL/$CHECKSUM)"
+    (
+        cd "$WORK_DIR"
+        sha256sum --check "$CHECKSUM" >/dev/null
+    ) || fail "release checksum verification failed"
 fi
-exec "$NODE_BIN" --require "\$PRELOAD" "$WRANGLER_JS" "\$@"
-EOF
-chmod 755 "$BIN/.wrangler.new"
-mv -f "$BIN/.wrangler.new" "$LAUNCHER"
 
-# Fix npm's secondary `wrangler2` shim if present so it also uses the launcher.
-if [ -L "$BIN/wrangler2" ] || [ -e "$BIN/wrangler2" ]; then
-    ln -sf "$LAUNCHER" "$BIN/wrangler2"
+mkdir -p "$WORK_DIR/payload"
+tar -xzf "$WORK_DIR/$ARCHIVE" -C "$WORK_DIR/payload" \
+    || fail "could not extract release archive"
+
+PACKAGE="$WORK_DIR/payload/wrangler-termux"
+test -x "$PACKAGE/bin/wrangler" || fail "release is missing bin/wrangler"
+test -x "$PACKAGE/bin/wrangler-login" || fail "release is missing bin/wrangler-login"
+test -f "$PACKAGE/libexec/wrangler-termux/preload.cjs" || fail "release is missing preload.cjs"
+test -f "$PACKAGE/libexec/wrangler-termux/node_modules/wrangler/bin/wrangler.js" \
+    || fail "release is missing bundled wrangler runtime"
+
+PACKAGE_VERSION="$(sed -n '1p' "$PACKAGE/VERSION" 2>/dev/null || true)"
+printf '%s' "$PACKAGE_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$' \
+    || fail "release contains an invalid Wrangler version"
+
+PACKAGE_ARCH="$(sed -n '1p' "$PACKAGE/ARCH" 2>/dev/null || true)"
+[ "$PACKAGE_ARCH" = "$ARCH" ] || fail "release archive arch mismatch (archive=$PACKAGE_ARCH, device=$ARCH)"
+
+if [ "$FORCE" != "1" ] && [ -n "$INSTALLED_VERSION" ] && [ "$INSTALLED_VERSION" = "$PACKAGE_VERSION" ]; then
+    say "Wrangler $PACKAGE_VERSION is already installed (use --force to reinstall)."
+    exit 0
 fi
 
-# Backwards-compatible alias for earlier wrangler-termux guides/scripts.
-LOGIN="$BIN/wrangler-login"
-cat > "$BIN/.wrangler-login.new" <<EOF
-#!/data/data/com.termux/files/usr/bin/sh
-# Backwards-compatible alias; plain \`wrangler login\` now uses device-code OAuth.
-set -eu
-unset CLOUDFLARE_API_TOKEN
-exec "$LAUNCHER" login --device --browser false "\$@"
-EOF
-chmod 755 "$BIN/.wrangler-login.new"
-mv -f "$BIN/.wrangler-login.new" "$LOGIN"
+# Verify the extracted bundle starts cleanly BEFORE activating it.
+"$NODE_BIN" \
+    --require "$PACKAGE/libexec/wrangler-termux/preload.cjs" \
+    "$PACKAGE/libexec/wrangler-termux/node_modules/wrangler/bin/wrangler.js" \
+    --version >/dev/null \
+    || fail "downloaded Wrangler bundle did not start"
 
-WRANGLER_TERMUX_NO_UPDATE_CHECK=1 "$LAUNCHER" --version >/dev/null || \
-    fail "wrangler did not start after installation"
+mkdir -p "$PREFIX/libexec" "$BIN"
+NEW_LIBEXEC="$PREFIX/libexec/.wrangler-termux.new.$$"
+OLD_LIBEXEC="$PREFIX/libexec/.wrangler-termux.old.$$"
+rm -rf "$NEW_LIBEXEC" "$OLD_LIBEXEC"
+mv "$PACKAGE/libexec/wrangler-termux" "$NEW_LIBEXEC" 2>/dev/null || \
+    cp -Rp "$PACKAGE/libexec/wrangler-termux" "$NEW_LIBEXEC"
 
-say "Installed: $(WRANGLER_TERMUX_NO_UPDATE_CHECK=1 "$LAUNCHER" --version | sed '/^[[:space:]]*$/d; /^─/d' | head -n 1 | sed 's/^[[:space:]]*//')"
+if [ -e "$LIBEXEC" ]; then
+    mv "$LIBEXEC" "$OLD_LIBEXEC"
+fi
+mv "$NEW_LIBEXEC" "$LIBEXEC"
+rm -rf "$OLD_LIBEXEC"
+
+install -m 755 "$PACKAGE/bin/wrangler" "$BIN/.wrangler.new.$$"
+install -m 755 "$PACKAGE/bin/wrangler-login" "$BIN/.wrangler-login.new.$$"
+mv -f "$BIN/.wrangler.new.$$" "$BIN/wrangler"
+mv -f "$BIN/.wrangler-login.new.$$" "$BIN/wrangler-login"
+ln -sf "$BIN/wrangler" "$BIN/wrangler2"
+
+WRANGLER_TERMUX_NO_UPDATE_CHECK=1 "$BIN/wrangler" --version >/dev/null \
+    || fail "wrangler did not start after activation"
+
+say "Installed: $(WRANGLER_TERMUX_NO_UPDATE_CHECK=1 "$BIN/wrangler" --version | sed '/^[[:space:]]*$/d; /^─/d' | head -n 1 | sed 's/^[[:space:]]*//')"
 say "OAuth login: wrangler login (uses device-code OAuth automatically on Termux)"
 if [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
     say "Note: CLOUDFLARE_API_TOKEN is set but ignored by wrangler by default."

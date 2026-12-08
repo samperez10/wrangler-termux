@@ -1,8 +1,12 @@
 # Wrangler for Termux
 
-Run [`wrangler`](https://developers.cloudflare.com/workers/wrangler/) on
-Termux/Android. The installer adds a version-independent runtime `workerd` shim
-(no Android binary exists for `workerd`) and a Termux-safe `wrangler` launcher.
+Pre-packaged, SHA-256-verified [`wrangler`](https://developers.cloudflare.com/workers/wrangler/)
+releases for Termux/Android (`aarch64` and `x86_64`). No `npm` is required on
+your device — only `nodejs`, `curl`, and `tar`.
+
+Each release bundles Wrangler with Android `esbuild`, a version-independent
+runtime `workerd` shim (no Android binary exists for `workerd`), and a
+Termux-safe `wrangler` launcher.
 
 `login`, `whoami`, `d1`, `deploy`, `secret`, and `tail` work. `wrangler dev` does not.
 
@@ -14,7 +18,13 @@ curl -fsSL https://github.com/samperez10/wrangler-termux/releases/latest/downloa
 wrangler --version
 ```
 
-Preview the target version without modifying the device:
+The installer:
+- verifies Termux architecture (`aarch64` or `x86_64`) and ensures Node.js `22.12+`;
+- downloads the matching `wrangler-termux-<arch>.tar.gz` and verifies its SHA-256 checksum;
+- tests the extracted bundle before activating it;
+- atomically installs into `$PREFIX/libexec/wrangler-termux` (isolated from global `npm`) and `$PREFIX/bin/wrangler`.
+
+Preview the target release without modifying the device:
 
 ```sh
 curl -fsSL https://github.com/samperez10/wrangler-termux/releases/latest/download/install.sh -o install.sh
@@ -72,25 +82,30 @@ The token needs **Workers Scripts: Edit** (plus **D1: Edit** for D1 commands).
 
 ## Updates & version resilience
 
-- GitHub Actions checks npm every six hours, runs an ARM64 Termux smoke test (including
-  `deploy --dry-run` and runtime shim checks), and only publishes `release.json` when
-  all checks pass.
+- GitHub Actions checks npm every six hours, packages both `aarch64` and `x86_64`
+  bundles, runs an ARM64 Termux smoke test (zero `npm`, `deploy --dry-run`, and
+  unpatched `workerd` shim checks), and only publishes when all checks pass.
 - On interactive TTY runs, `wrangler` checks `release.json` once per day and offers
   **Yes**, **Not now**, or **Skip this version** (never during `--json`, piped output,
   or when `WRANGLER_TERMUX_NO_UPDATE_CHECK=1` is set).
-- Re-running the install command updates Wrangler (or quickly refreshes the launcher if
-  already on the latest verified version; pass `--force` or `WRANGLER_TERMUX_FORCE=1` to
-  force a reinstall).
+- Re-running the install command updates Wrangler (skipping re-download if already on
+  the target version; pass `--force` or `WRANGLER_TERMUX_FORCE=1` to force a reinstall).
 - The runtime preload shim (`$PREFIX/libexec/wrangler-termux/preload.cjs`) intercepts
   `workerd` Android platform errors via Node's module hooks and derives `version` and
   `compatibilityDate` directly from `workerd/package.json`, keeping Wrangler working
   even across future `workerd` refactors.
 
+## Project layout
+
+```text
+.github/workflows/release.yml   scheduled verification and release workflow
+scripts/package-wrangler.sh     builds SHA-256-verified aarch64/x86_64 tarballs
+install.sh                      checksum-verifying Termux installer (zero npm)
+```
+
 ## Notes
 
-- `wrangler` and `wrangler2` both invoke the Termux-safe launcher.
-- Avoid `npx wrangler@4` or `npx --yes wrangler`, which download an unpatched copy outside
-  the Termux launcher.
+- `wrangler` and `wrangler2` both invoke the bundled Termux launcher.
 - OAuth credentials live in `~/.config/.wrangler/config/default.toml`.
 - Upstream: [cloudflare/workers-sdk](https://github.com/cloudflare/workers-sdk)
 

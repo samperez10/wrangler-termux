@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'install.sh'
+      - 'scripts/package-wrangler.sh'
       - '.github/workflows/release.yml'
   schedule:
     - cron: '17 */6 * * *'
@@ -89,27 +90,49 @@ jobs:
           echo "Resolved Wrangler $version (publish=$publish, build=$build_needed, rebuild=$rebuild)"
 
   package:
-    name: Prepare installer
+    name: Build Termux release archives
     needs: prepare
     if: needs.prepare.outputs.build_needed == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Assemble release files
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Package aarch64 and x86_64 bundles
         shell: bash
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
           mkdir -p dist
+          chmod +x scripts/package-wrangler.sh install.sh
+          ./scripts/package-wrangler.sh "$VERSION" aarch64 dist "$GITHUB_REPOSITORY"
+          ./scripts/package-wrangler.sh "$VERSION" x86_64 dist "$GITHUB_REPOSITORY"
           cp install.sh dist/install.sh
-          (cd dist && sha256sum install.sh > install.sh.sha256)
+          (
+            cd dist
+            sha256sum install.sh > install.sh.sha256
+            sha256sum --check wrangler-termux-aarch64.tar.gz.sha256
+            sha256sum --check wrangler-termux-x86_64.tar.gz.sha256
+            sha256sum --check install.sh.sha256
+          )
           jq -n --arg version "$VERSION" \
-            '{version:$version,package:"wrangler",source:"npm",target:"termux"}' \
-            > dist/release.json
+            '{
+              version: $version,
+              package: "wrangler",
+              source: "npm",
+              target: "termux",
+              runtime: "termux-node",
+              archives: {
+                aarch64: "wrangler-termux-aarch64.tar.gz",
+                x86_64: "wrangler-termux-x86_64.tar.gz"
+              }
+            }' > dist/release.json
           sh -n dist/install.sh
           cat dist/release.json
-          cat dist/install.sh.sha256
+          ls -lh dist/
       - uses: actions/upload-artifact@v4
         with:
           name: wrangler-termux-${{ needs.prepare.outputs.version }}
@@ -117,7 +140,7 @@ jobs:
           path: dist/
 
   termux-smoke:
-    name: Smoke test in Termux ARM64
+    name: Smoke test packaged archive in Termux ARM64
     needs: [prepare, package]
     if: needs.prepare.outputs.build_needed == 'true'
     permissions:
@@ -148,8 +171,11 @@ jobs:
         set -Eeuo pipefail
         cd artifact
         sha256sum --check install.sh.sha256
-        WRANGLER_TERMUX_VERSION="$EXPECTED_VERSION" sh install.sh --dry-run
-        WRANGLER_TERMUX_VERSION="$EXPECTED_VERSION" sh install.sh
+        sha256sum --check wrangler-termux-aarch64.tar.gz.sha256
+        # Verify zero-npm install from the pre-packaged archive
+        WRANGLER_TERMUX_ARCHIVE="$PWD/wrangler-termux-aarch64.tar.gz" sh install.sh --dry-run
+        WRANGLER_TERMUX_ARCHIVE="$PWD/wrangler-termux-aarch64.tar.gz" sh install.sh
+
         version_output="$(wrangler --version)"
         printf '%s\n' "$version_output"
         printf '%s\n' "$version_output" | grep -F "$EXPECTED_VERSION" >/dev/null
@@ -160,6 +186,7 @@ jobs:
         test -x "$PREFIX/bin/wrangler-login"
         test -f "$PREFIX/libexec/wrangler-termux/preload.cjs"
         test "$(cat "$PREFIX/libexec/wrangler-termux/VERSION")" = "$EXPECTED_VERSION"
+
         login_help="$(CLOUDFLARE_API_TOKEN=dummy wrangler login --help)"
         printf '%s\n' "$login_help" | grep -F -- '--device' >/dev/null
         CLOUDFLARE_API_TOKEN=dummy wrangler logout --help >/dev/null
@@ -174,15 +201,25 @@ jobs:
         printf '{"name":"workerd","version":"1.20261201.0","main":"lib/main.js"}\n' > "$shim_work/node_modules/workerd/package.json"
         printf 'throw new Error("Unsupported platform: android arm64 LE");\n' > "$shim_work/node_modules/workerd/lib/main.js"
         node --require "$PREFIX/libexec/wrangler-termux/preload.cjs" -e '
-          const w = require(process.argv[1]);
+          const path = require("node:path");
+          const { pathToFileURL } = require("node:url");
+          const dir = process.argv[1];
+          const w = require(dir);
           if (w.default !== "/dev/null" || w.version !== "1.20261201.0" || w.compatibilityDate !== "2026-12-01") {
-            console.error("unexpected shim export:", w);
+            console.error("unexpected CJS shim export:", w);
             process.exit(1);
           }
+          (async () => {
+            const esm = await import(pathToFileURL(path.join(dir, "lib/main.js")).href);
+            if (esm.version !== "1.20261201.0" || esm.compatibilityDate !== "2026-12-01") {
+              console.error("unexpected ESM shim export:", esm);
+              process.exit(1);
+            }
+          })();
         ' "$shim_work/node_modules/workerd"
         rm -rf "$shim_work"
 
-        # Verify Worker packaging dry-run works
+        # Verify Worker packaging dry-run works using bundled @esbuild/android-arm64
         work="$(mktemp -d)"
         printf 'export default { async fetch() { return new Response("ok"); } };\n' > "$work/worker.js"
         printf 'name = "smoke"\nmain = "worker.js"\ncompatibility_date = "2026-11-01"\n' > "$work/wrangler.toml"
@@ -191,7 +228,7 @@ jobs:
         rm -rf "$work"
 
         # Verify fast idempotent re-run when already on target version
-        rerun_output="$(WRANGLER_TERMUX_VERSION="$EXPECTED_VERSION" sh install.sh)"
+        rerun_output="$(WRANGLER_TERMUX_ARCHIVE="$PWD/wrangler-termux-aarch64.tar.gz" sh install.sh)"
         printf '%s\n' "$rerun_output"
         printf '%s\n' "$rerun_output" | grep -F "already installed" >/dev/null
     secrets:
@@ -203,7 +240,7 @@ jobs:
     if: needs.prepare.outputs.publish == 'true' && needs.prepare.outputs.build_needed == 'true'
     runs-on: ubuntu-24.04
     steps:
-      - name: Download installer
+      - name: Download verified archives
         uses: actions/download-artifact@v4
         with:
           name: wrangler-termux-${{ needs.prepare.outputs.version }}
@@ -214,11 +251,15 @@ jobs:
           tag_name: v${{ needs.prepare.outputs.version }}
           name: Wrangler ${{ needs.prepare.outputs.version }} for Termux
           notes: |
-            Wrangler ${{ needs.prepare.outputs.version }} packaged for Termux.
+            Wrangler ${{ needs.prepare.outputs.version }} pre-packaged for Termux (`aarch64` and `x86_64`).
 
-            Includes a version-independent runtime `workerd` shim, native device-code `wrangler login`, and a Termux-safe `wrangler` launcher.
+            Self-contained SHA-256-verified archive (no `npm` required on Termux), with a version-independent runtime `workerd` shim, native device-code `wrangler login`, and a Termux-safe launcher.
             `wrangler dev` is not supported; `login`/`whoami`/`d1`/`deploy`/`secret`/`tail` work.
           files: |
+            dist/wrangler-termux-aarch64.tar.gz
+            dist/wrangler-termux-aarch64.tar.gz.sha256
+            dist/wrangler-termux-x86_64.tar.gz
+            dist/wrangler-termux-x86_64.tar.gz.sha256
             dist/install.sh
             dist/install.sh.sha256
             dist/release.json
