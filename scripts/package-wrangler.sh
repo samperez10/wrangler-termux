@@ -73,7 +73,17 @@ if [ -z "$ESBUILD_BIN" ] || [ ! -f "$ESBUILD_BIN" ]; then
 fi
 chmod 755 "$ESBUILD_BIN"
 
-if command -v readelf >/dev/null 2>&1; then
+if head -c 2 "$ESBUILD_BIN" | grep -q '^#!'; then
+    # @esbuild/android-x64 ships esbuild.wasm + a Node.js wrapper script with
+    # `#!/usr/bin/env node`; rewrite the shebang for Termux and verify the wasm.
+    ESBUILD_DIR="$(dirname "$(dirname "$ESBUILD_BIN")")"
+    if [ ! -f "$ESBUILD_DIR/esbuild.wasm" ]; then
+        echo "Expected esbuild.wasm next to wrapper $ESBUILD_BIN" >&2
+        exit 1
+    fi
+    sed -i '1s|^#!/usr/bin/env node$|#!/data/data/com.termux/files/usr/bin/node|' "$ESBUILD_BIN"
+    chmod 755 "$ESBUILD_BIN"
+elif command -v readelf >/dev/null 2>&1; then
     readelf -h "$ESBUILD_BIN" | grep -q "Machine:.*${ELF_MACHINE}" || {
         echo "Unexpected ELF architecture for $ESBUILD_BIN (expected $ELF_MACHINE)" >&2
         readelf -h "$ESBUILD_BIN" >&2
