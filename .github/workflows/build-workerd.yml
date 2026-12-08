@@ -1,0 +1,267 @@
+name: Build workerd for Termux ARM64
+
+on:
+  workflow_dispatch:
+    inputs:
+      workerd_version:
+        description: 'workerd version tag (e.g. 1.20261203.1) or latest'
+        required: false
+        default: '1.20261203.1'
+      publish_release:
+        description: 'Publish workerd-v<version> release asset after Termux smoke test'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: workerd-termux-build
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    name: Resolve workerd version
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      publish: ${{ steps.ver.outputs.publish }}
+    steps:
+      - name: Resolve version
+        id: ver
+        shell: bash
+        env:
+          REQUESTED: ${{ inputs.workerd_version }}
+          PUBLISH: ${{ inputs.publish_release }}
+        run: |
+          set -euo pipefail
+          req="${REQUESTED:-latest}"
+          if [[ "$req" == "latest" ]]; then
+            version="$(curl -fsSL --retry 3 https://registry.npmjs.org/workerd/latest | jq -r '.version')"
+          else
+            version="${req#v}"
+          fi
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid workerd version: $version" >&2
+            exit 1
+          fi
+          {
+            echo "version=$version"
+            echo "publish=${PUBLISH:-false}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Resolved workerd $version (publish=${PUBLISH:-false})"
+
+  build:
+    name: Compile TCMalloc-free workerd (ARM64)
+    needs: resolve
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 300
+    env:
+      WORKERD_VERSION: ${{ needs.resolve.outputs.version }}
+    steps:
+      - name: Free disk space and add swap safety cushion
+        shell: bash
+        run: |
+          set -euo pipefail
+          df -h /
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL 2>/dev/null || true
+          if [ ! -f /swapfile ]; then
+            sudo fallocate -l 4G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=4096 status=none
+            sudo chmod 600 /swapfile
+            sudo mkswap /swapfile
+            sudo swapon /swapfile
+          fi
+          free -h
+          df -h /
+
+      - name: Install Bazelisk (ARM64)
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo curl -fsSL --retry 3 \
+            -o /usr/local/bin/bazel \
+            https://github.com/bazelbuild/bazelisk/releases/latest/download/bazelisk-linux-arm64
+          sudo chmod 755 /usr/local/bin/bazel
+          bazel --version || true
+
+      - name: Checkout cloudflare/workerd v${{ env.WORKERD_VERSION }}
+        uses: actions/checkout@v4
+        with:
+          repository: cloudflare/workerd
+          ref: v${{ env.WORKERD_VERSION }}
+          fetch-depth: 1
+          path: workerd-src
+
+      - name: Restore Bazel repository cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/bazel-repo
+          key: workerd-bazel-repo-arm64-${{ hashFiles('workerd-src/MODULE.bazel.lock') }}
+          restore-keys: |
+            workerd-bazel-repo-arm64-
+
+      - name: Build workerd without TCMalloc
+        shell: bash
+        working-directory: workerd-src
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.cache/bazel-repo"
+          bazel build //src/workerd/server:workerd \
+            --repository_cache="$HOME/.cache/bazel-repo" \
+            --config=opt \
+            --config=arm64-release \
+            --config=no-perfetto \
+            --//src/workerd/server:use_tcmalloc=False \
+            --strip=always \
+            --linkopt=-Wl,--strip-all \
+            --local_ram_resources=HOST_RAM*0.75 \
+            --show_progress_rate_limit=15
+
+      - name: Verify and package ARM64 binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/workerd-termux
+          BIN="workerd-src/bazel-bin/src/workerd/server/workerd"
+          test -x "$BIN"
+          cp "$BIN" dist/workerd-termux/workerd.bin
+          chmod 755 dist/workerd-termux/workerd.bin
+          strip --strip-unneeded dist/workerd-termux/workerd.bin 2>/dev/null || true
+
+          file dist/workerd-termux/workerd.bin
+          readelf -h dist/workerd-termux/workerd.bin | grep -q 'Machine:.*AArch64'
+          readelf -d dist/workerd-termux/workerd.bin | grep -E 'NEEDED|INTERP' || true
+          if grep -Fa -q 'MmapAligned() failed' dist/workerd-termux/workerd.bin; then
+            echo "ERROR: TCMalloc is still linked into workerd.bin!" >&2
+            exit 1
+          fi
+
+          printf '%s\n' "$WORKERD_VERSION" > dist/workerd-termux/VERSION
+          tar -C dist -czf dist/workerd-termux-aarch64.tar.gz workerd-termux
+          (cd dist && sha256sum workerd-termux-aarch64.tar.gz > workerd-termux-aarch64.tar.gz.sha256)
+          ls -lh dist/workerd-termux/workerd.bin dist/workerd-termux-aarch64.tar.gz
+          cat dist/workerd-termux-aarch64.tar.gz.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: workerd-termux-aarch64-${{ env.WORKERD_VERSION }}
+          if-no-files-found: error
+          path: |
+            dist/workerd-termux-aarch64.tar.gz
+            dist/workerd-termux-aarch64.tar.gz.sha256
+
+  termux-smoke:
+    name: Smoke test workerd in Termux ARM64
+    needs: [resolve, build]
+    permissions:
+      actions: read
+      contents: read
+    uses: wallentx/gh-actions/.github/workflows/termux-run.yml@ff9661b38a67bf048e3cd195095f1609e03b6a08
+    with:
+      packages: |
+        ca-certificates
+        coreutils
+        curl
+        glibc
+        tar
+      copy-paths: |
+        artifact
+      env: |
+        EXPECTED_VERSION=${{ needs.resolve.outputs.version }}
+        ARTIFACT_NAME=workerd-termux-aarch64-${{ needs.resolve.outputs.version }}
+      host-commands: |
+        set -Eeuo pipefail
+        mkdir -p artifact
+        gh run download "$GITHUB_RUN_ID" \
+          --repo "$GITHUB_REPOSITORY" \
+          --name "$ARTIFACT_NAME" \
+          --dir artifact
+      commands: |
+        set -Eeuo pipefail
+        cd artifact
+        sha256sum --check workerd-termux-aarch64.tar.gz.sha256
+        tar -xzf workerd-termux-aarch64.tar.gz
+        chmod 755 workerd-termux/workerd.bin
+
+        # 1. Verify direct Termux glibc execution (no proot needed!)
+        ver="$(unset LD_PRELOAD LD_LIBRARY_PATH; "$PREFIX/glibc/lib/ld-linux-aarch64.so.1" --library-path "$PREFIX/glibc/lib" ./workerd-termux/workerd.bin --version)"
+        printf 'workerd --version: %s\n' "$ver"
+
+        # 2. Verify real local Worker HTTP serving
+        work="$(mktemp -d)"
+        cat > "$work/worker.js" <<'JS'
+        export default {
+          async fetch() {
+            return new Response("workerd-termux-ok");
+          }
+        };
+        JS
+        cat > "$work/config.capnp" <<'CAPNP'
+        using Workerd = import "/workerd/workerd.capnp";
+        const config :Workerd.Config = (
+          services = [(name = "main", worker = .helloWorker)],
+          sockets = [(name = "http", address = "127.0.0.1:8787", http = (), service = "main")]
+        );
+        const helloWorker :Workerd.Worker = (
+          modules = [(name = "worker.js", esModule = embed "worker.js")],
+          compatibilityDate = "2026-11-01"
+        );
+        CAPNP
+
+        WORKERD_BIN="$PWD/workerd-termux/workerd.bin"
+        (
+          cd "$work"
+          unset LD_PRELOAD LD_LIBRARY_PATH
+          exec "$PREFIX/glibc/lib/ld-linux-aarch64.so.1" --library-path "$PREFIX/glibc/lib" \
+            "$WORKERD_BIN" serve config.capnp
+        ) > "$work/server.log" 2>&1 &
+        pid=$!
+
+        ok=0
+        for _ in $(seq 1 20); do
+          if ! kill -0 "$pid" 2>/dev/null; then
+            cat "$work/server.log" >&2
+            exit 1
+          fi
+          body="$(curl -fsS --max-time 2 http://127.0.0.1:8787/ 2>/dev/null || true)"
+          if [ "$body" = "workerd-termux-ok" ]; then
+            ok=1
+            break
+          fi
+          sleep 1
+        done
+        kill "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+        if [ "$ok" != "1" ]; then
+          cat "$work/server.log" >&2
+          echo "workerd did not serve expected response" >&2
+          exit 1
+        fi
+        echo "workerd HTTP serve smoke test PASSED!"
+        rm -rf "$work"
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+
+  publish:
+    name: Publish cached workerd release
+    needs: [resolve, build, termux-smoke]
+    if: needs.resolve.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download verified workerd archive
+        uses: actions/download-artifact@v4
+        with:
+          name: workerd-termux-aarch64-${{ needs.resolve.outputs.version }}
+          path: dist
+      - name: Publish workerd release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: workerd-v${{ needs.resolve.outputs.version }}
+          name: workerd ${{ needs.resolve.outputs.version }} for Termux ARM64 (no TCMalloc)
+          make_latest: false
+          body: |
+            ARM64 Linux `workerd` ${{ needs.resolve.outputs.version }} compiled with `--//src/workerd/server:use_tcmalloc=False` for 39-bit VA Android/Termux (`glibc`).
+          files: |
+            dist/workerd-termux-aarch64.tar.gz
+            dist/workerd-termux-aarch64.tar.gz.sha256
