@@ -42,33 +42,17 @@ The installer verifies the archive SHA-256 checksum, installs `nodejs`, `glibc`,
 `cloudflared` if missing, pre-tests both `wrangler` and `workerd`, and installs cleanly
 into `$PREFIX/libexec/wrangler-termux`.
 
-## Log in
+## Usage
 
 ```sh
-wrangler login
-```
-
-Open the printed Cloudflare URL, enter the device code, and approve from your phone browser
-or any other device. Run `wrangler logout` to sign out.
-
-## Local development (Workers, D1 & HTTPS)
-
-```sh
+wrangler login          # device-code OAuth login
 cd your-worker
-wrangler dev
+wrangler dev            # local Workers & D1 runtime (ARM64)
+wrangler deploy         # publish to Cloudflare
 ```
 
-- Local D1 databases are stored automatically in `.wrangler/state/v3/d1/` without touching
-  production data.
-- Need local HTTPS (e.g. for `Secure` cookies)? Run `wrangler dev --local-protocol https`.
-- Press **`[t]`** inside `wrangler dev` to open a public `trycloudflare.com` tunnel.
-
-## Deploy
-
-```sh
-cd your-worker
-wrangler deploy
-```
+See the [official Wrangler documentation](https://developers.cloudflare.com/workers/wrangler/)
+for commands and flags.
 
 ## Updates
 
