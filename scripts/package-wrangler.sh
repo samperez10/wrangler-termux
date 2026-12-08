@@ -313,6 +313,12 @@ if [ -z "\${MINIFLARE_WORKERD_PATH:-}" ] && \
     export MINIFLARE_WORKERD_PATH
 fi
 
+# Wire Termux's native cloudflared into \`wrangler dev\` tunnels ([t] start tunnel).
+if [ -z "\${CLOUDFLARED_PATH:-}" ] && command -v cloudflared >/dev/null 2>&1; then
+    CLOUDFLARED_PATH="\$(command -v cloudflared)"
+    export CLOUDFLARED_PATH
+fi
+
 # Check once per day on interactive TTY runs (never on --json/version/help/login
 # or piped output). A failed or offline check never blocks Wrangler startup.
 if [ "\${WRANGLER_TERMUX_NO_UPDATE_CHECK:-0}" != "1" ] && [ -t 0 ] && [ -t 1 ] && command -v curl >/dev/null 2>&1; then

@@ -208,6 +208,13 @@ if [ -f "$PACKAGE/libexec/wrangler-termux/workerd.bin" ] && [ ! -x "$PREFIX/glib
     pkg install -y glibc || fail "could not install Termux glibc"
 fi
 
+# Install Termux's native cloudflared so `wrangler dev` tunnels ([t]) work too.
+if [ -f "$PACKAGE/libexec/wrangler-termux/workerd.bin" ] && ! command -v cloudflared >/dev/null 2>&1; then
+    say "Installing cloudflared for wrangler dev tunnels..."
+    pkg install -y cloudflared || apt-get install -y cloudflared || \
+        say "note: could not install cloudflared; install later with 'apt-get install cloudflared' for wrangler dev tunnels"
+fi
+
 # Verify the extracted bundle starts cleanly BEFORE activating it.
 "$NODE_BIN" \
     --require "$PACKAGE/libexec/wrangler-termux/preload.cjs" \
