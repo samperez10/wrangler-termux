@@ -200,7 +200,7 @@ jobs:
   termux-smoke:
     name: Smoke test packaged archive & wrangler dev in Termux ARM64
     needs: [prepare, package]
-    if: needs.prepare.outputs.build_needed == 'true'
+    if: always() && needs.prepare.outputs.build_needed == 'true' && needs.package.result == 'success'
     permissions:
       actions: read
       contents: read
@@ -307,7 +307,7 @@ jobs:
   publish:
     name: Publish verified release
     needs: [prepare, package, termux-smoke]
-    if: needs.prepare.outputs.publish == 'true' && needs.prepare.outputs.build_needed == 'true'
+    if: always() && needs.prepare.outputs.publish == 'true' && needs.prepare.outputs.build_needed == 'true' && needs.package.result == 'success' && needs.termux-smoke.result == 'success'
     runs-on: ubuntu-24.04
     steps:
       - name: Download verified archives
