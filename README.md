@@ -18,21 +18,17 @@ smoke-tested on ARM64 Termux and synced with upstream Cloudflare Wrangler every 
 | **`wrangler login` / `logout`** (automatic device-code OAuth) | Yes | Yes |
 | **`wrangler deploy`, `whoami`, `secret`, `tail`, `pages`** | Yes | Yes |
 
-### Why this works where other Termux setups fail
+## How it works
 
-Most Termux Wrangler workarounds stub out `workerd`, breaking `wrangler dev` and local D1
-entirely. Others try running Cloudflare's prebuilt Linux `workerd` binary and crash with
-`Unsupported platform: android arm64 LE` or TCMalloc's `MmapAligned() failed` on Android's
-39-bit virtual address space.
-
-**wrangler-termux** solves both:
-- Compiles **ARM64 `workerd` without TCMalloc** (`use_tcmalloc=False`), so V8, Miniflare,
-  and local D1 run directly via Termux's `glibc` loader at native speed (no `proot` overhead).
-- Ships a self-contained, SHA-256-verified `.tar.gz` bundle with Android `esbuild` and
-  Termux-safe launchers (no broken `/usr/bin/env` shebangs or flaky Termux `npm` installs).
-- Defaults `wrangler login` to device-code OAuth so login works reliably on Android without
-  a desktop browser or fragile `localhost:8976` callback.
-- Wires Termux's native `cloudflared` automatically so `wrangler dev` tunnels (`[t]`) work.
+- **ARM64 `workerd` without TCMalloc:** Compiled with `use_tcmalloc=False` for Android's
+  39-bit virtual address space and launched via Termux's `glibc` loader (no `proot`),
+  enabling local `wrangler dev`, Miniflare, and local D1.
+- **Self-contained releases:** SHA-256-verified `.tar.gz` bundles with Android `esbuild`
+  and Termux-safe launchers (no `npm` required on the device).
+- **Device-code OAuth:** `wrangler login` defaults to device-code flow on Android so login
+  works without a desktop browser or localhost callback.
+- **Built-in tunnel support:** Automatically uses Termux's `cloudflared` when pressing
+  `[t]` inside `wrangler dev`.
 
 ## Install
 
