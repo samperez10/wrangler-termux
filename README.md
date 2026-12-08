@@ -1,10 +1,10 @@
 # Wrangler for Termux
 
 Run [`wrangler`](https://developers.cloudflare.com/workers/wrangler/) on
-Termux/Android. The installer patches `workerd` (no Android binary) and adds a
-Termux-safe launcher.
+Termux/Android. The installer adds a version-independent runtime `workerd` shim
+(no Android binary exists for `workerd`) and a Termux-safe `wrangler` launcher.
 
-`deploy`, `secret`, `whoami`, and `tail` work. `wrangler dev` does not.
+`login`, `whoami`, `d1`, `deploy`, `secret`, and `tail` work. `wrangler dev` does not.
 
 ## Install
 
@@ -14,26 +14,34 @@ curl -fsSL https://github.com/samperez10/wrangler-termux/releases/latest/downloa
 wrangler --version
 ```
 
+Preview the target version without modifying the device:
+
+```sh
+curl -fsSL https://github.com/samperez10/wrangler-termux/releases/latest/download/install.sh -o install.sh
+sh install.sh --dry-run
+```
+
 ## Log in
 
 ```sh
-wrangler-login
+wrangler login
 ```
 
-Open the printed URL and enter the code. You have five minutes, and you can
-approve from any device. No localhost callback is involved.
+On Termux, `wrangler login` automatically uses device-code OAuth (`--device --browser false`).
+Open the printed URL and enter the code — you have five minutes and can approve from
+your phone browser or any other device, with no localhost callback required.
 
-Prefer the browser callback?
+Prefer the browser localhost callback?
 
 ```sh
-wrangler login --browser false
+wrangler login --no-device --browser false
 ```
 
 The callback listens on `localhost:8976` and expires after two minutes.
+`wrangler-login` is kept as a backwards-compatible alias for device-code login.
 
-`wrangler logout` clears the local credential only. To use another account,
-pick it on the Cloudflare page, use a private window, or sign out of
-dash.cloudflare.com first.
+`wrangler logout` clears the local credential only. To switch accounts, pick another
+account on the Cloudflare page, use a private window, or sign out of dash.cloudflare.com first.
 
 ## Deploy
 
@@ -44,8 +52,8 @@ wrangler deploy
 
 ## API tokens (optional)
 
-The launcher ignores `CLOUDFLARE_API_TOKEN` by default, because other tools
-(Claude Code, for example) often export it. Use your OAuth login instead.
+The launcher ignores ambient `CLOUDFLARE_API_TOKEN` by default so tokens exported for
+other tools (such as Claude Code) do not silently override your OAuth login.
 
 To opt in for one command:
 
@@ -60,18 +68,29 @@ export WRANGLER_CLOUDFLARE_API_TOKEN='...'
 wrangler whoami
 ```
 
-The token needs **Workers Scripts: Edit** (the "Edit Cloudflare Workers"
-template).
+The token needs **Workers Scripts: Edit** (plus **D1: Edit** for D1 commands).
 
-## Update
+## Updates & version resilience
 
-Run the install command again. GitHub Actions checks npm every six hours and
-publishes new releases.
+- GitHub Actions checks npm every six hours, runs an ARM64 Termux smoke test (including
+  `deploy --dry-run` and runtime shim checks), and only publishes `release.json` when
+  all checks pass.
+- On interactive TTY runs, `wrangler` checks `release.json` once per day and offers
+  **Yes**, **Not now**, or **Skip this version** (never during `--json`, piped output,
+  or when `WRANGLER_TERMUX_NO_UPDATE_CHECK=1` is set).
+- Re-running the install command updates Wrangler (or quickly refreshes the launcher if
+  already on the latest verified version; pass `--force` or `WRANGLER_TERMUX_FORCE=1` to
+  force a reinstall).
+- The runtime preload shim (`$PREFIX/libexec/wrangler-termux/preload.cjs`) intercepts
+  `workerd` Android platform errors via Node's module hooks and derives `version` and
+  `compatibilityDate` directly from `workerd/package.json`, keeping Wrangler working
+  even across future `workerd` refactors.
 
 ## Notes
 
-- `npx wrangler` uses the installed launcher; avoid `npx wrangler@4` or
-  `npx --yes wrangler`, which download an unpatched copy.
+- `wrangler` and `wrangler2` both invoke the Termux-safe launcher.
+- Avoid `npx wrangler@4` or `npx --yes wrangler`, which download an unpatched copy outside
+  the Termux launcher.
 - OAuth credentials live in `~/.config/.wrangler/config/default.toml`.
 - Upstream: [cloudflare/workers-sdk](https://github.com/cloudflare/workers-sdk)
 
