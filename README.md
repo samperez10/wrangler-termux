@@ -3,7 +3,7 @@
 Pre-packaged, SHA-256-verified [`wrangler`](https://developers.cloudflare.com/workers/wrangler/)
 releases for Termux/Android (`aarch64` and `x86_64`). No `npm` required on your device.
 
-`login`, `whoami`, `d1`, `deploy`, `secret`, and `tail` work. `wrangler dev` does not.
+`dev` (ARM64, bundled `workerd`), `login`, `whoami`, `d1`, `deploy`, `secret`, and `tail` work.
 
 ## Install
 
@@ -22,10 +22,11 @@ wrangler login
 Open the printed Cloudflare URL, enter the code, and approve from your phone browser or
 any other device. To sign out, run `wrangler logout`.
 
-## Deploy
+## Local dev & deploy
 
 ```sh
 cd your-worker
+wrangler dev
 wrangler deploy
 ```
 

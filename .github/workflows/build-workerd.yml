@@ -1,6 +1,17 @@
 name: Build workerd for Termux ARM64
 
 on:
+  workflow_call:
+    inputs:
+      workerd_version:
+        description: 'workerd version tag (e.g. 1.20261203.1) or latest'
+        required: true
+        type: string
+      publish_release:
+        description: 'Publish workerd-v<version> release asset after Termux smoke test'
+        required: false
+        type: boolean
+        default: true
   workflow_dispatch:
     inputs:
       workerd_version:
@@ -213,6 +224,8 @@ jobs:
         (
           cd "$work"
           unset LD_PRELOAD LD_LIBRARY_PATH
+          export SSL_CERT_FILE="$PREFIX/etc/tls/cert.pem"
+          export SSL_CERT_DIR="$PREFIX/etc/tls/certs"
           exec "$PREFIX/glibc/lib/ld-linux-aarch64.so.1" --library-path "$PREFIX/glibc/lib" \
             "$WORKERD_BIN" serve config.capnp
         ) > "$work/server.log" 2>&1 &

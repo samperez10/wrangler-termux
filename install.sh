@@ -139,8 +139,10 @@ if [ -f "$LIBEXEC/VERSION" ] && [ -f "$LIBEXEC/node_modules/wrangler/bin/wrangle
 fi
 
 if [ "$FORCE" != "1" ] && [ -z "$LOCAL_ARCHIVE" ] && [ -n "$TARGET_VERSION" ] && [ "$INSTALLED_VERSION" = "$TARGET_VERSION" ]; then
-    say "Wrangler $TARGET_VERSION is already installed (use --force to reinstall)."
-    exit 0
+    if [ "$ARCH" != "aarch64" ] || [ -f "$LIBEXEC/workerd.bin" ]; then
+        say "Wrangler $TARGET_VERSION is already installed (use --force to reinstall)."
+        exit 0
+    fi
 fi
 
 WORK_DIR="$(mktemp -d "${TMPDIR:-$PREFIX/tmp}/wrangler-install.XXXXXX")"
@@ -193,8 +195,17 @@ PACKAGE_ARCH="$(sed -n '1p' "$PACKAGE/ARCH" 2>/dev/null || true)"
 [ "$PACKAGE_ARCH" = "$ARCH" ] || fail "release archive arch mismatch (archive=$PACKAGE_ARCH, device=$ARCH)"
 
 if [ "$FORCE" != "1" ] && [ -n "$INSTALLED_VERSION" ] && [ "$INSTALLED_VERSION" = "$PACKAGE_VERSION" ]; then
-    say "Wrangler $PACKAGE_VERSION is already installed (use --force to reinstall)."
-    exit 0
+    if [ ! -f "$PACKAGE/libexec/wrangler-termux/workerd.bin" ] || [ -f "$LIBEXEC/workerd.bin" ]; then
+        say "Wrangler $PACKAGE_VERSION is already installed (use --force to reinstall)."
+        exit 0
+    fi
+fi
+
+# On ARM64, bundled workerd runs directly via Termux's glibc loader (no proot).
+if [ -f "$PACKAGE/libexec/wrangler-termux/workerd.bin" ] && [ ! -x "$PREFIX/glibc/lib/ld-linux-aarch64.so.1" ]; then
+    say "Installing Termux glibc runtime for local wrangler dev (workerd)..."
+    pkg install -y glibc-repo || fail "could not enable the Termux glibc repository"
+    pkg install -y glibc || fail "could not install Termux glibc"
 fi
 
 # Verify the extracted bundle starts cleanly BEFORE activating it.
@@ -203,6 +214,15 @@ fi
     "$PACKAGE/libexec/wrangler-termux/node_modules/wrangler/bin/wrangler.js" \
     --version >/dev/null \
     || fail "downloaded Wrangler bundle did not start"
+
+if [ -f "$PACKAGE/libexec/wrangler-termux/workerd.bin" ] && [ -x "$PREFIX/glibc/lib/ld-linux-aarch64.so.1" ]; then
+    (
+        unset LD_PRELOAD LD_LIBRARY_PATH
+        "$PREFIX/glibc/lib/ld-linux-aarch64.so.1" \
+            --library-path "$PREFIX/glibc/lib" \
+            "$PACKAGE/libexec/wrangler-termux/workerd.bin" --version >/dev/null
+    ) || fail "bundled workerd binary did not start"
+fi
 
 mkdir -p "$PREFIX/libexec" "$BIN"
 NEW_LIBEXEC="$PREFIX/libexec/.wrangler-termux.new.$$"
@@ -232,4 +252,8 @@ if [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
     say "Note: CLOUDFLARE_API_TOKEN is set but ignored by wrangler by default."
     say "      Use WRANGLER_TERMUX_USE_API_TOKEN=1 to use it, or WRANGLER_CLOUDFLARE_API_TOKEN for a wrangler-only token."
 fi
-say "wrangler dev is not supported on Termux; login/whoami/d1/deploy/secret/tail work."
+if [ -f "$LIBEXEC/workerd.bin" ] && [ -x "$PREFIX/glibc/lib/ld-linux-aarch64.so.1" ]; then
+    say "dev (workerd), login, whoami, d1, deploy, secret, and tail are ready."
+else
+    say "wrangler dev is only bundled on ARM64; login/whoami/d1/deploy/secret/tail work."
+fi
