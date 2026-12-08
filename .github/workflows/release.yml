@@ -160,7 +160,8 @@ jobs:
         test -x "$PREFIX/bin/wrangler-login"
         test -f "$PREFIX/libexec/wrangler-termux/preload.cjs"
         test "$(cat "$PREFIX/libexec/wrangler-termux/VERSION")" = "$EXPECTED_VERSION"
-        CLOUDFLARE_API_TOKEN=dummy wrangler login --help | grep -q -- '--device'
+        login_help="$(CLOUDFLARE_API_TOKEN=dummy wrangler login --help)"
+        printf '%s\n' "$login_help" | grep -F -- '--device' >/dev/null
         CLOUDFLARE_API_TOKEN=dummy wrangler logout --help >/dev/null
         sh -n "$PREFIX/bin/wrangler"
         sh -n "$PREFIX/bin/wrangler-login"
@@ -190,7 +191,9 @@ jobs:
         rm -rf "$work"
 
         # Verify fast idempotent re-run when already on target version
-        WRANGLER_TERMUX_VERSION="$EXPECTED_VERSION" sh install.sh | grep -q "already installed"
+        rerun_output="$(WRANGLER_TERMUX_VERSION="$EXPECTED_VERSION" sh install.sh)"
+        printf '%s\n' "$rerun_output"
+        printf '%s\n' "$rerun_output" | grep -F "already installed" >/dev/null
     secrets:
       github-token: ${{ secrets.GITHUB_TOKEN }}
 
