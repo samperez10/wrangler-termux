@@ -115,7 +115,7 @@ jobs:
             --//src/workerd/server:use_tcmalloc=False \
             --strip=always \
             --linkopt=-Wl,--strip-all \
-            --local_ram_resources=HOST_RAM*0.75 \
+            --local_resources=memory=HOST_RAM*0.75 \
             --show_progress_rate_limit=15
 
       - name: Verify and package ARM64 binary
