@@ -45,10 +45,11 @@ into `$PREFIX/libexec/wrangler-termux`.
 ## Usage
 
 ```sh
-wrangler login          # device-code OAuth login
+wrangler login                       # device-code OAuth login
 cd your-worker
-wrangler dev            # local Workers & D1 runtime (ARM64)
-wrangler deploy         # publish to Cloudflare
+wrangler dev                         # local Workers & D1 runtime (ARM64)
+wrangler dev --local-protocol https  # local dev over HTTPS
+wrangler deploy                      # publish to Cloudflare
 ```
 
 See the [official Wrangler documentation](https://developers.cloudflare.com/workers/wrangler/)
