@@ -207,12 +207,18 @@ jobs:
     uses: wallentx/gh-actions/.github/workflows/termux-run.yml@ff9661b38a67bf048e3cd195095f1609e03b6a08
     with:
       packages: |
+        c-ares
         ca-certificates
         coreutils
         curl
         glibc
+        libc++
+        libicu
+        libsqlite
         nodejs
+        openssl
         tar
+        zlib
       copy-paths: |
         artifact
       env: |

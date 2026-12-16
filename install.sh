@@ -98,13 +98,21 @@ fi
 
 command -v pkg >/dev/null 2>&1 || fail "Termux package manager not found"
 
+termux_pkg_install() {
+    if command -v pacman >/dev/null 2>&1 && [ ! -x "$PREFIX/bin/apt-get" ]; then
+        pacman -Sy --noconfirm "$@"
+    else
+        pkg install -y "$@" || apt-get install -y "$@"
+    fi
+}
+
 if [ -z "$LOCAL_ARCHIVE" ] && ! command -v curl >/dev/null 2>&1; then
     say "Installing curl..."
-    pkg install -y curl || fail "could not install curl"
+    termux_pkg_install curl || fail "could not install curl"
 fi
 if ! command -v sha256sum >/dev/null 2>&1 || ! command -v tar >/dev/null 2>&1; then
     say "Installing archive and checksum tools..."
-    pkg install -y coreutils tar || fail "could not install coreutils and tar"
+    termux_pkg_install coreutils tar || fail "could not install coreutils and tar"
 fi
 
 node_meets_minimum() {
@@ -113,13 +121,23 @@ node_meets_minimum() {
 
 if ! command -v node >/dev/null 2>&1; then
     say "Installing Node.js..."
-    pkg install -y nodejs || fail "could not install Node.js"
-elif ! node_meets_minimum; then
-    say "Upgrading Node.js to 22.12+ (found $(node --version))..."
-    pkg upgrade -y nodejs || fail "Node.js 22.12+ is required (found $(node --version)); run: pkg upgrade -y nodejs"
+    termux_pkg_install openssl nodejs || fail "could not install Node.js"
+else
+    NODE_VER="$(node --version 2>/dev/null || true)"
+    if [ -z "$NODE_VER" ]; then
+        say "Node.js failed to start (likely outdated Termux libraries); upgrading openssl, libicu, and nodejs..."
+        termux_pkg_install openssl libicu nodejs || \
+            fail "Node.js could not start ($(node --version 2>&1 | head -n 1)); run: pkg upgrade -y"
+    elif ! node_meets_minimum; then
+        say "Upgrading Node.js to 22.12+ (found $NODE_VER)..."
+        termux_pkg_install openssl nodejs || \
+            fail "Node.js 22.12+ is required (found $NODE_VER); run: pkg upgrade -y"
+    fi
 fi
 command -v node >/dev/null 2>&1 || fail "node is not available after installation"
-node_meets_minimum || fail "Node.js 22.12+ is required (found $(node --version))"
+NODE_VER="$(node --version 2>/dev/null || true)"
+[ -n "$NODE_VER" ] || fail "node failed to execute ($(node --version 2>&1 | head -n 1)); run: pkg upgrade -y"
+node_meets_minimum || fail "Node.js 22.12+ is required (found $NODE_VER)"
 NODE_BIN="$(command -v node)"
 
 # Resolve TARGET_VERSION if curl was just installed above.
@@ -204,15 +222,19 @@ fi
 # On ARM64, bundled workerd runs directly via Termux's glibc loader (no proot).
 if [ -f "$PACKAGE/libexec/wrangler-termux/workerd.bin" ] && [ ! -x "$PREFIX/glibc/lib/ld-linux-aarch64.so.1" ]; then
     say "Installing Termux glibc runtime for local wrangler dev (workerd)..."
-    pkg install -y glibc-repo || fail "could not enable the Termux glibc repository"
-    pkg install -y glibc || fail "could not install Termux glibc"
+    if command -v pacman >/dev/null 2>&1 && [ ! -x "$PREFIX/bin/apt-get" ]; then
+        termux_pkg_install glibc || fail "could not install Termux glibc"
+    else
+        termux_pkg_install glibc-repo || fail "could not enable the Termux glibc repository"
+        termux_pkg_install glibc || fail "could not install Termux glibc"
+    fi
 fi
 
 # Install Termux's native cloudflared so `wrangler dev` tunnels ([t]) work too.
 if [ -f "$PACKAGE/libexec/wrangler-termux/workerd.bin" ] && ! command -v cloudflared >/dev/null 2>&1; then
     say "Installing cloudflared for wrangler dev tunnels..."
-    pkg install -y cloudflared || apt-get install -y cloudflared || \
-        say "note: could not install cloudflared; install later with 'apt-get install cloudflared' for wrangler dev tunnels"
+    termux_pkg_install cloudflared || \
+        say "note: could not install cloudflared; install later with 'pkg install cloudflared' for wrangler dev tunnels"
 fi
 
 # Verify the extracted bundle starts cleanly BEFORE activating it.
