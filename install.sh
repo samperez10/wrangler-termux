@@ -120,17 +120,25 @@ node_meets_minimum() {
 }
 
 if ! command -v node >/dev/null 2>&1; then
-    say "Installing Node.js..."
-    termux_pkg_install openssl nodejs || fail "could not install Node.js"
+    say "Installing Node.js LTS..."
+    termux_pkg_install openssl nodejs-lts || termux_pkg_install openssl nodejs || fail "could not install Node.js"
 else
     NODE_VER="$(node --version 2>/dev/null || true)"
     if [ -z "$NODE_VER" ]; then
-        say "Node.js failed to start (likely outdated Termux libraries); upgrading openssl, libicu, and nodejs..."
-        termux_pkg_install openssl libicu nodejs || \
-            fail "Node.js could not start ($(node --version 2>&1 | head -n 1)); run: pkg upgrade -y"
+        say "Node.js failed to start (likely outdated or broken Termux libraries); upgrading openssl, libicu, and Node.js..."
+        termux_pkg_install openssl libicu nodejs || true
+        if [ -z "$(node --version 2>/dev/null || true)" ]; then
+            say "Falling back to Node.js LTS (nodejs-lts)..."
+            if command -v pacman >/dev/null 2>&1 && [ ! -x "$PREFIX/bin/apt-get" ]; then
+                pacman -Rdd --noconfirm nodejs 2>/dev/null || true
+                pacman -Sy --noconfirm openssl nodejs-lts || true
+            else
+                termux_pkg_install openssl nodejs-lts || true
+            fi
+        fi
     elif ! node_meets_minimum; then
         say "Upgrading Node.js to 22.12+ (found $NODE_VER)..."
-        termux_pkg_install openssl nodejs || \
+        termux_pkg_install openssl nodejs-lts || termux_pkg_install openssl nodejs || \
             fail "Node.js 22.12+ is required (found $NODE_VER); run: pkg upgrade -y"
     fi
 fi

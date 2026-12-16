@@ -215,7 +215,7 @@ jobs:
         libc++
         libicu
         libsqlite
-        nodejs
+        nodejs-lts
         openssl
         tar
         zlib
