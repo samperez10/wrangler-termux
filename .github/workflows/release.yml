@@ -211,6 +211,7 @@ jobs:
         ca-certificates
         coreutils
         curl
+        dpkg
         glibc
         libc++
         libicu
@@ -234,6 +235,22 @@ jobs:
           --dir artifact
       commands: |
         set -Eeuo pipefail
+        # Workaround when termux-pacman syncs nodejs rebuilt against OpenSSL 4 before
+        # syncing openssl 4 itself: install libcrypto.so.4/libssl.so.4 from Termux's
+        # official APT package without disturbing libcrypto.so.3 (needed by curl/pacman).
+        if ! node --version >/dev/null 2>&1 && (node --version 2>&1 || true) | grep -q 'libcrypto\.so\.4'; then
+          echo "termux-pacman openssl lags behind nodejs; fetching official Termux APT libcrypto.so.4/libssl.so.4..."
+          ossl_tmp="$(mktemp -d)"
+          curl -fsSL -o "$ossl_tmp/Packages" "https://packages-cf.termux.dev/apt/termux-main/dists/stable/main/binary-aarch64/Packages"
+          ossl_path="$(awk '$1=="Package:"{p=$2} p=="openssl" && $1=="Filename:"{print $2; exit}' "$ossl_tmp/Packages")"
+          test -n "$ossl_path"
+          curl -fsSL -o "$ossl_tmp/openssl.deb" "https://packages-cf.termux.dev/apt/termux-main/$ossl_path"
+          dpkg-deb --fsys-tarfile "$ossl_tmp/openssl.deb" | tar -xf - -C / \
+            ./data/data/com.termux/files/usr/lib/libcrypto.so.4 \
+            ./data/data/com.termux/files/usr/lib/libssl.so.4
+          rm -rf "$ossl_tmp"
+        fi
+        node --version
         cd artifact
         sha256sum --check install.sh.sha256
         sha256sum --check wrangler-termux-aarch64.tar.gz.sha256
